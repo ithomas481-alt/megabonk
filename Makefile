@@ -6,7 +6,7 @@ ARCH     := -mthumb -mthumb-interwork
 CFLAGS   := -g -Wall -O2 -march=armv5te -mtune=arm946e-s $(ARCH) -DARM9 -D__NDS__ -I$(LIBNDS)/include -I$(CALICO)/include
 LDFLAGS  := $(ARCH) -specs=$(CALICO)/share/ds9.specs -g -L$(LIBNDS)/lib -L$(CALICO)/lib -Wl,-Map,$(TARGET).map
 LIBS     := -lnds9 -lcalico_ds9
-ARM7_ELF := $(CALICO)/bin/ds7_dsi.elf
+ARM7_ELF := $(CALICO)/bin/ds7_maine.elf
 
 include $(DEVKITARM)/ds_rules
 
