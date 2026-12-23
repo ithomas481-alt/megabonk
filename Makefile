@@ -1,9 +1,10 @@
 TARGET   := megabonk
 BUILD    := build
 SOURCES  := source
+LIBNDS   := $(DEVKITPRO)/libnds
 ARCH     := -mthumb -mthumb-interwork
-CFLAGS   := -g -Wall -O2 -march=armv5te -mtune=arm946e-s $(ARCH) -DARM9
-LDFLAGS  := -specs=ds_arm9.specs -g $(ARCH) -Wl,-Map,$(notdir $*).map
+CFLAGS   := -g -Wall -O2 -march=armv5te -mtune=arm946e-s $(ARCH) -DARM9 -I$(LIBNDS)/include
+LDFLAGS  := -specs=ds_arm9.specs -g $(ARCH) -L$(LIBNDS)/lib -Wl,-Map,$(notdir $*).map
 LIBS     := -lnds9
 
 include $(DEVKITARM)/ds_rules
