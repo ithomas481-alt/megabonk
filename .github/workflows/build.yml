@@ -1,1 +1,20 @@
+name: Build NDS ROM
 
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ROM
+        run: make
+      - name: Upload .nds artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: megabonk-ds
+          path: "*.nds"
