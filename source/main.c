@@ -1,6 +1,7 @@
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define MAX_ENEMIES 28
 #define MAX_GEMS    28
@@ -280,16 +281,13 @@ static void buildWorldBackground(void) {
         int mx = 56 + ((i * 83) % (WORLD_W - 112));
         int my = 48 + ((i * 67) % (WORLD_H - 96));
         if (i % 3 == 0) {
-            // Red or brown mushroom
             u16 cap = (i & 1) ? COL(26, 5, 5) : COL(16, 10, 5);
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx, my, 6, 3, cap);
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx + 1, my + 3, 4, 3, COL(26, 24, 20));
         } else if (i % 3 == 1) {
-            // Tiny wildflower
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx, my, 3, 3, (i & 2) ? COL(31, 28, 12) : COL(28, 18, 28));
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx + 1, my + 1, 1, 1, COL(31, 31, 31));
         } else {
-            // Mossy rock
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx, my, 10, 6, COL(12, 13, 12));
             drawRectEx(worldBg, WORLD_W, WORLD_H, mx + 1, my + 1, 8, 2, COL(18, 20, 16));
         }
@@ -429,7 +427,7 @@ static void resetGame(int* px, int* py, int* hp, int* maxHp, int* xp, int* xpNee
     *hp = 10; *maxHp = 10;
     *xp = 0; *xpNeed = 4;
     *level = 1; *kills = 0; *stage = 1;
-    *orbitLevel = 0; // Fireball is now unlocked via Level-Up card!
+    *orbitLevel = 0;
     *bonkRange = 36;
     *frame = 0;
     for (int i = 0; i < MAX_ENEMIES; i++) enemies[i].alive = 0;
@@ -455,6 +453,7 @@ int main(void) {
     GameState state = STATE_MENU;
     int px, py, hp, maxHp, xp, xpNeed, level, kills, stage, orbitLevel, bonkRange, frame;
     int facing = 1, bonkTimer = 0, hurtTimer = 0, selectedCard = 0, playFrame = 0;
+    int subDirty = 1;
 
     Enemy enemies[MAX_ENEMIES];
     Gem gems[MAX_GEMS];
@@ -467,11 +466,21 @@ int main(void) {
         rain[i].speed = 3 + (rand() % 3);
     }
 
+    // Draw initial menu screen into subBuf before first frame
+    drawSubScreen(state, hp, maxHp, xp, xpNeed, level, stage, kills, orbitLevel, selectedCard, frame);
+
     while (1) {
         swiWaitForVBlank();
-        // Present completed offscreen buffers cleanly during VBlank (NO flicker!)
+        // Flush CPU cache & push top screen cleanly via DMA
+        DC_FlushRange(topBuf, sizeof(topBuf));
         dmaCopy(topBuf, fb, sizeof(topBuf));
-        dmaCopy(subBuf, subFb, sizeof(subBuf));
+
+        // Only copy bottom screen when it actually changed (huge speedup!)
+        if (subDirty) {
+            DC_FlushRange(subBuf, sizeof(subBuf));
+            dmaCopy(subBuf, subFb, sizeof(subBuf));
+            subDirty = 0;
+        }
 
         scanKeys();
         u16 held = keysHeld();
@@ -485,12 +494,16 @@ int main(void) {
             if ((down & KEY_A) || (down & KEY_START) || startTapped) {
                 resetGame(&px, &py, &hp, &maxHp, &xp, &xpNeed, &level, &kills, &stage, &orbitLevel, &bonkRange, &playFrame, enemies, gems);
                 state = STATE_PLAY;
+                subDirty = 1;
             }
         } else if (state == STATE_PAUSE) {
-            if (down & KEY_START) state = STATE_PLAY;
+            if (down & KEY_START) {
+                state = STATE_PLAY;
+                subDirty = 1;
+            }
         } else if (state == STATE_LEVELUP) {
-            if (down & KEY_LEFT)  selectedCard = (selectedCard + 2) % 3;
-            if (down & KEY_RIGHT) selectedCard = (selectedCard + 1) % 3;
+            if (down & KEY_LEFT)  { selectedCard = (selectedCard + 2) % 3; subDirty = 1; }
+            if (down & KEY_RIGHT) { selectedCard = (selectedCard + 1) % 3; subDirty = 1; }
             int chosen = -1;
             if (down & KEY_A) chosen = selectedCard;
             if (down & KEY_TOUCH) {
@@ -501,17 +514,22 @@ int main(void) {
                 }
             }
             if (chosen != -1) {
-                if (chosen == 0) orbitLevel++;       // Unlock or upgrade Fireball!
+                if (chosen == 0) orbitLevel++;
                 else if (chosen == 1) bonkRange += 14;
                 else if (chosen == 2) { maxHp += 1; hp += 3; if (hp > maxHp) hp = maxHp; }
                 state = STATE_PLAY;
+                subDirty = 1;
             }
         } else if (state == STATE_PLAY) {
             if (down & KEY_START) {
                 state = STATE_PAUSE;
+                subDirty = 1;
             } else {
                 playFrame++;
+                int oldStage = stage;
                 stage = 1 + (playFrame / 1200);
+                if (stage != oldStage) subDirty = 1;
+
                 int targetActive = 4 + (stage - 1) * 2;
                 if (targetActive > MAX_ENEMIES) targetActive = MAX_ENEMIES;
 
@@ -525,11 +543,10 @@ int main(void) {
 
                 // Smooth D-pad movement
                 int speed = 26;
-                int moving = 0;
-                if (held & KEY_UP)    { py -= speed; moving = 1; }
-                if (held & KEY_DOWN)  { py += speed; moving = 1; }
-                if (held & KEY_LEFT)  { px -= speed; facing = -1; moving = 1; }
-                if (held & KEY_RIGHT) { px += speed; facing = 1; moving = 1; }
+                if (held & KEY_UP)    py -= speed;
+                if (held & KEY_DOWN)  py += speed;
+                if (held & KEY_LEFT)  { px -= speed; facing = -1; }
+                if (held & KEY_RIGHT) { px += speed; facing = 1; }
 
                 if (px < (42 << 4)) px = (42 << 4);
                 if (px > ((WORLD_W - 46) << 4)) px = ((WORLD_W - 46) << 4);
@@ -550,6 +567,7 @@ int main(void) {
                         if (abs(ex - pxi) <= bonkRange && abs(ey - pyi) <= bonkRange) {
                             enemies[i].alive = 0;
                             kills++;
+                            subDirty = 1;
                             spawnGem(gems, ex, ey);
                         }
                     }
@@ -571,6 +589,7 @@ int main(void) {
                     if (orbitLevel > 0 && abs(exi - orbX) < 12 && abs(eyi - orbY) < 12) {
                         enemies[i].alive = 0;
                         kills++;
+                        subDirty = 1;
                         spawnGem(gems, exi, eyi);
                         continue;
                     }
@@ -578,6 +597,7 @@ int main(void) {
                     if (hurtTimer == 0 && abs(exi - pxi) < 10 && abs(eyi - pyi) < 10) {
                         hp--;
                         hurtTimer = 30;
+                        subDirty = 1;
                         if (hp <= 0) {
                             resetGame(&px, &py, &hp, &maxHp, &xp, &xpNeed, &level, &kills, &stage, &orbitLevel, &bonkRange, &playFrame, enemies, gems);
                             state = STATE_MENU;
@@ -596,6 +616,7 @@ int main(void) {
                     if (abs(dx) < 11 && abs(dy) < 11) {
                         gems[i].active = 0;
                         xp++;
+                        subDirty = 1;
                         if (xp >= xpNeed) {
                             xp = 0; level++; xpNeed = level * 4;
                             selectedCard = 0;
@@ -606,7 +627,6 @@ int main(void) {
 
                 if (bonkTimer > 0) bonkTimer--;
                 if (hurtTimer > 0) hurtTimer--;
-                (void)moving;
             }
         }
 
@@ -619,9 +639,9 @@ int main(void) {
         if (camX > WORLD_W - SCREEN_W) camX = WORLD_W - SCREEN_W;
         if (camY > WORLD_H - SCREEN_H) camY = WORLD_H - SCREEN_H;
 
-        // Copy visible slice of the 512x384 world into topBuf
+        // Bonus speedup: fast memcpy per row instead of 192 separate DMA setups
         for (int row = 0; row < SCREEN_H; row++) {
-            dmaCopy(&worldBg[(camY + row) * WORLD_W + camX], &topBuf[row * SCREEN_W], SCREEN_W * sizeof(u16));
+            memcpy(&topBuf[row * SCREEN_W], &worldBg[(camY + row) * WORLD_W + camX], SCREEN_W * sizeof(u16));
         }
 
         // Draw entities in screen space
@@ -649,8 +669,11 @@ int main(void) {
             drawRect(topBuf, rain[i].x, rain[i].y, 1, 4, COL(20, 26, 26));
         }
 
-        // Draw flicker-free bottom screen into offscreen subBuf
-        drawSubScreen(state, hp, maxHp, xp, xpNeed, level, stage, kills, orbitLevel, selectedCard, frame);
+        // Only redraw the bottom screen every 15 frames or when state/UI changes
+        if (subDirty || (frame % 15 == 0)) {
+            drawSubScreen(state, hp, maxHp, xp, xpNeed, level, stage, kills, orbitLevel, selectedCard, frame);
+            subDirty = 1;
+        }
     }
 
     return 0;
