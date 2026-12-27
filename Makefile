@@ -3,14 +3,15 @@ SOURCES   := source
 INCLUDES  := source
 
 # Toolchain setup
-PREFIX    := arm-none-eabi-
-CC        := $(PREFIX)gcc
-OBJCOPY   := $(PREFIX)objcopy
-
 DEVKITPRO ?= /opt/devkitpro
 DEVKITARM ?= $(DEVKITPRO)/devkitARM
 LIBNDS    ?= $(DEVKITPRO)/libnds
 CALICO    ?= $(DEVKITPRO)/calico
+
+PREFIX    := $(DEVKITARM)/bin/arm-none-eabi-
+CC        := $(PREFIX)gcc
+OBJCOPY   := $(PREFIX)objcopy
+NDSTOOL   := $(DEVKITPRO)/tools/bin/ndstool
 
 ARCH      := -march=armv5te -mtune=arm946e-s -mthumb -mthumb-interwork
 CFLAGS    := -g -Wall -O3 -ffast-math $(ARCH) -DARM9 \
@@ -27,7 +28,7 @@ OFILES    := $(CFILES:.c=.o)
 all: $(TARGET).nds
 
 $(TARGET).nds: $(TARGET).elf
-	ndstool -c $@ -9 $< -7 $(CALICO)/bin/ds7_maine.elf -g "CRFT" "00" "CraftDS"
+	$(NDSTOOL) -c $@ -9 $< -7 $(CALICO)/bin/ds7_maine.elf -g "CRFT" "00" "CraftDS"
 
 $(TARGET).elf: $(OFILES)
 	$(CC) $(OFILES) $(LDFLAGS) -o $@
