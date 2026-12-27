@@ -1,28 +1,39 @@
-TARGET   := megabonk
-SOURCES  := source
-LIBNDS   := $(DEVKITPRO)/libnds
-CALICO   := $(DEVKITPRO)/calico
-ARCH     := -mthumb -mthumb-interwork
-CFLAGS   := -g -Wall -O2 -march=armv5te -mtune=arm946e-s $(ARCH) -DARM9 -D__NDS__ -I$(LIBNDS)/include -I$(CALICO)/include
-LDFLAGS  := $(ARCH) -specs=$(CALICO)/share/ds9.specs -g -L$(LIBNDS)/lib -L$(CALICO)/lib -Wl,-Map,$(TARGET).map
-LIBS     := -lnds9 -lcalico_ds9
-ARM7_ELF := $(CALICO)/bin/ds7_maine.elf
+TARGET    := craftds
+SOURCES   := source
+INCLUDES  := source
 
-include $(DEVKITARM)/ds_rules
+# Toolchain setup
+PREFIX    := arm-none-eabi-
+CC        := $(PREFIX)gcc
+OBJCOPY   := $(PREFIX)objcopy
 
-CFILES   := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-OFILES   := $(CFILES:.c=.o)
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+LIBNDS    ?= $(DEVKITPRO)/libnds
+CALICO    ?= $(DEVKITPRO)/calico
+
+ARCH      := -march=armv5te -mtune=arm946e-s -mthumb -mthumb-interwork
+CFLAGS    := -g -Wall -O3 -ffast-math $(ARCH) -DARM9 \
+             -I$(LIBNDS)/include -I$(CALICO)/include -I$(INCLUDES)
+LDFLAGS   := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) \
+             -L$(LIBNDS)/lib -L$(CALICO)/lib \
+             -lnds9 -lcalico_ds9 -lm
+
+CFILES    := $(wildcard $(SOURCES)/*.c)
+OFILES    := $(CFILES:.c=.o)
+
+.PHONY: all clean
 
 all: $(TARGET).nds
 
 $(TARGET).nds: $(TARGET).elf
-	ndstool -c $@ -9 $< -7 $(ARM7_ELF)
+	ndstool -c $@ -9 $< -7 $(CALICO)/bin/ds7_maine.elf -g "CRFT" "00" "CraftDS"
 
 $(TARGET).elf: $(OFILES)
-	$(CC) $(LDFLAGS) $^ $(LIBS) -o $@
+	$(CC) $(OFILES) $(LDFLAGS) -o $@
 
-%.o: $(SOURCES)/%.c
+%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f *.o *.elf *.nds *.map
+	rm -f $(OFILES) $(TARGET).elf $(TARGET).nds
