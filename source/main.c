@@ -8,7 +8,7 @@
 #define SCR_W 256
 #define SCR_H 192
 
-// 16-bit DS bitmap color macro for the bottom screen (BIT 15 = opaque)
+// 16-bit DS color macro (BIT 15 = opaque)
 #define COL(r, g, b) (RGB15((r), (g), (b)) | BIT(15))
 
 // World dimensions (16x16 grid, 8 blocks tall)
@@ -28,24 +28,38 @@ enum {
     BLK_COUNT
 };
 
-// Block Colors (RGB5 0..31)
+// Texture IDs
+enum {
+    TEX_GRASS_TOP = 0,
+    TEX_GRASS_SIDE,
+    TEX_DIRT,
+    TEX_STONE,
+    TEX_WOOD,
+    TEX_BRICK,
+    TEX_GLASS,
+    TEX_COUNT
+};
+
+// Block metadata
 typedef struct {
-    u8 tr, tg, tb; // top
-    u8 sr, sg, sb; // side
-    u8 dr, dg, db; // dark side
-    u16 uiCol;     // bottom screen swatch
+    int texTop;
+    int texSide;
+    int texBottom;
+    u16 uiCol;
     const char *name;
 } BlockDef;
 
 static const BlockDef BLOCKS[BLK_COUNT] = {
-    {  0,  0,  0,   0,  0,  0,   0,  0,  0, 0,               "AIR"   },
-    { 10, 25,  9,   8, 19,  7,   6, 14,  5, COL(10, 25,  9), "GRASS" },
-    { 17, 11,  5,  14,  9,  4,  10,  6,  3, COL(17, 11,  5), "DIRT"  },
-    { 20, 20, 21,  16, 16, 17,  12, 12, 13, COL(20, 20, 21), "STONE" },
-    { 21, 15,  8,  17, 12,  6,  13,  9,  4, COL(21, 15,  8), "WOOD"  },
-    { 23,  8,  7,  19,  6,  5,  14,  4,  4, COL(23,  8,  7), "BRICK" },
-    { 17, 27, 31,  13, 22, 27,  10, 18, 22, COL(17, 27, 31), "GLASS" },
+    { 0,             0,              0,         0,               "AIR"   },
+    { TEX_GRASS_TOP, TEX_GRASS_SIDE, TEX_DIRT,  COL(10, 24,  9), "GRASS" },
+    { TEX_DIRT,      TEX_DIRT,       TEX_DIRT,  COL(17, 11,  6), "DIRT"  },
+    { TEX_STONE,     TEX_STONE,      TEX_STONE, COL(18, 18, 19), "STONE" },
+    { TEX_WOOD,      TEX_WOOD,       TEX_WOOD,  COL(20, 14,  8), "WOOD"  },
+    { TEX_BRICK,     TEX_BRICK,      TEX_BRICK, COL(21,  9,  8), "BRICK" },
+    { TEX_GLASS,     TEX_GLASS,      TEX_GLASS, COL(16, 26, 30), "GLASS" },
 };
+
+static int texIDs[TEX_COUNT];
 
 // Bottom screen offscreen buffer
 static u16 subBuf[SCR_W * SCR_H];
@@ -61,6 +75,7 @@ static float yaw = 3.14159f; // radians (facing -Z toward the hut)
 static float pitch = 0.0f;   // radians (-1.1..+1.1)
 static float bobPhase = 0.0f;
 static float bobOffset = 0.0f;
+static float handSwing = 0.0f; // 0..1 swing animation timer
 static int selectedBlock = BLK_GRASS;
 
 static int targetX = -1, targetY = -1, targetZ = -1;
@@ -77,6 +92,106 @@ static const u8 FONT_3X5[36][5] = {
     {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2}, // U-Y
     {7,1,2,4,7}                                                  // Z
 };
+
+static inline int hash2d(int x, int y, int seed) {
+    int n = x * 374761393 + y * 668265263 + seed * 1442695041;
+    n = (n ^ (n >> 13)) * 1274126177;
+    return (n ^ (n >> 16)) & 255;
+}
+
+// Generate crisp 16x16 Minecraft-style textures into DS texture VRAM
+static void generateTextures(void) {
+    u16 buf[16 * 16];
+    glGenTextures(TEX_COUNT, texIDs);
+
+    // 1. Grass Top
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int n = hash2d(x, y, 1) % 6;
+            buf[y * 16 + x] = COL(8 + n / 2, 18 + n, 6 + n / 3);
+        }
+    }
+    glBindTexture(0, texIDs[TEX_GRASS_TOP]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 2. Dirt
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int n = hash2d(x, y, 2) % 5;
+            buf[y * 16 + x] = COL(14 + n, 9 + n / 2, 4 + n / 3);
+        }
+    }
+    glBindTexture(0, texIDs[TEX_DIRT]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 3. Grass Side (green overhang on top, dirt underneath)
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int overhang = 3 + (hash2d(x, 0, 3) % 3);
+            if (y < overhang) {
+                int n = hash2d(x, y, 1) % 5;
+                buf[y * 16 + x] = COL(8 + n / 2, 19 + n, 6 + n / 3);
+            } else {
+                int n = hash2d(x, y, 2) % 5;
+                buf[y * 16 + x] = COL(14 + n, 9 + n / 2, 4 + n / 3);
+            }
+        }
+    }
+    glBindTexture(0, texIDs[TEX_GRASS_SIDE]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 4. Stone
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int n = hash2d(x, y, 4) % 6;
+            buf[y * 16 + x] = COL(13 + n, 13 + n, 14 + n);
+        }
+    }
+    glBindTexture(0, texIDs[TEX_STONE]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 5. Wood Planks
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int n = hash2d(x, y, 5) % 4;
+            bool seam = (y % 4 == 0) || ((x == 0 && (y / 4) % 2 == 0) || (x == 8 && (y / 4) % 2 == 1));
+            if (seam) buf[y * 16 + x] = COL(11, 7, 3);
+            else      buf[y * 16 + x] = COL(18 + n, 13 + n / 2, 7 + n / 3);
+        }
+    }
+    glBindTexture(0, texIDs[TEX_WOOD]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 6. Brick
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            int row = y / 4;
+            int offset = (row % 2) ? 4 : 0;
+            bool mortar = (y % 4 == 3) || ((x + offset) % 8 == 7);
+            if (mortar) {
+                buf[y * 16 + x] = COL(21, 20, 19);
+            } else {
+                int n = hash2d(x, y, 6) % 4;
+                buf[y * 16 + x] = COL(19 + n, 7 + n / 2, 6 + n / 2);
+            }
+        }
+    }
+    glBindTexture(0, texIDs[TEX_BRICK]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+
+    // 7. Glass
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            bool border = (x == 0 || x == 15 || y == 0 || y == 15);
+            bool shine = (x + y == 6 || x + y == 7 || x + y == 20);
+            if (border)     buf[y * 16 + x] = COL(26, 29, 31);
+            else if (shine) buf[y * 16 + x] = COL(28, 31, 31);
+            else            buf[y * 16 + x] = COL(14, 23, 28);
+        }
+    }
+    glBindTexture(0, texIDs[TEX_GLASS]);
+    glTexImage2D(0, 0, GL_RGB, TEXTURE_SIZE_16, TEXTURE_SIZE_16, 0, TEXGEN_TEXCOORD, buf);
+}
 
 static void drawRect(u16 *buf, int x, int y, int w, int h, u16 c) {
     for (int j = 0; j < h; j++) {
@@ -163,7 +278,7 @@ static void generateWorld(void) {
     }
     px = 8.5f; py = 4.6f; pz = 10.5f;
     yaw = 3.14159f; pitch = 0.0f;
-    bobPhase = 0.0f; bobOffset = 0.0f;
+    bobPhase = 0.0f; bobOffset = 0.0f; handSwing = 0.0f;
     subDirty = true;
 }
 
@@ -193,7 +308,48 @@ static void updateTargetBlock(void) {
     }
 }
 
-// Draw only exposed faces of each 1x1x1 cube using DS hardware 3D
+// Draw first-person Steve hand in the bottom-right corner
+static void drawFirstPersonHand(void) {
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, 256, 192, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glBindTexture(0, 0);
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
+
+    // Subtle idle bob + swing arc when mining/placing
+    float swingY = -sinf(handSwing * 3.14159f) * 26.0f;
+    float swingX = -sinf(handSwing * 3.14159f) * 18.0f;
+    float bobY   = bobOffset * 140.0f;
+
+    int hx = 196 + (int)swingX;
+    int hy = 128 + (int)swingY + (int)bobY;
+
+    glBegin(GL_QUADS);
+    // Light cyan shirt sleeve cuff
+    glColor3b(64, 172, 204);
+    glVertex3v16(hx + 8,  hy + 44, 0);
+    glVertex3v16(hx + 60, hy + 44, 0);
+    glVertex3v16(hx + 60, hy + 72, 0);
+    glVertex3v16(hx + 8,  hy + 72, 0);
+
+    // Front skin face
+    glColor3b(208, 152, 112);
+    glVertex3v16(hx,      hy,      0);
+    glVertex3v16(hx + 42, hy,      0);
+    glVertex3v16(hx + 42, hy + 48, 0);
+    glVertex3v16(hx,      hy + 48, 0);
+
+    // Shaded right edge for 3D block feel
+    glColor3b(168, 116, 82);
+    glVertex3v16(hx + 42, hy,      0);
+    glVertex3v16(hx + 56, hy + 10, 0);
+    glVertex3v16(hx + 56, hy + 50, 0);
+    glVertex3v16(hx + 42, hy + 48, 0);
+    glEnd();
+}
+
 static void render3D(void) {
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -208,7 +364,6 @@ static void render3D(void) {
     float lookY = sinf(pitch);
     float lookZ = cosf(yaw) * cp;
 
-    // Camera stays at (0,0,0) and looks along direction vector
     gluLookAt(
         0.0f, 0.0f, 0.0f,
         lookX, lookY, lookZ,
@@ -217,9 +372,10 @@ static void render3D(void) {
 
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK);
 
-    // Unit cube vertices (safe inside v16 range -8.0..+7.999)
     const v16 zero = floattov16(0.0f);
     const v16 one  = floattov16(1.0f);
+    const t16 uv0  = inttot16(0);
+    const t16 uv1  = inttot16(16);
 
     for (int x = 0; x < MAP_X; x++) {
         for (int y = 0; y < MAP_Y; y++) {
@@ -227,7 +383,6 @@ static void render3D(void) {
                 u8 b = world[x][y][z];
                 if (b == BLK_AIR) continue;
 
-                // Quick face check so we don't push matrices for hidden interior blocks
                 bool fTop    = (getBlock(x, y + 1, z) == BLK_AIR);
                 bool fBottom = (getBlock(x, y - 1, z) == BLK_AIR);
                 bool fFront  = (getBlock(x, y, z + 1) == BLK_AIR);
@@ -238,71 +393,84 @@ static void render3D(void) {
 
                 bool sel = (x == targetX && y == targetY && z == targetZ);
                 const BlockDef *d = &BLOCKS[b];
-                u8 tr = sel ? 31 : d->tr, tg = sel ? 31 : d->tg, tb = sel ? 18 : d->tb;
-                u8 sr = sel ? 31 : d->sr, sg = sel ? 31 : d->sg, sb = sel ? 18 : d->sb;
-                u8 dr = sel ? 28 : d->dr, dg = sel ? 28 : d->dg, db = sel ? 12 : d->db;
+                u8 lightTop  = sel ? 255 : 255;
+                u8 lightSide = sel ? 255 : 210;
+                u8 lightDark = sel ? 230 : 165;
+                u8 blueTint  = sel ? 150 : 255;
 
-                // Translate each block relative to the player camera (avoids v16 overflow!)
                 glPushMatrix();
                 glTranslatef((float)x - px, (float)y - eyeY, (float)z - pz);
 
-                glBegin(GL_QUADS);
                 if (fTop) {
-                    glColor3b(tr << 3, tg << 3, tb << 3);
-                    glVertex3v16(zero, one,  one);
-                    glVertex3v16(one,  one,  one);
-                    glVertex3v16(one,  one,  zero);
-                    glVertex3v16(zero, one,  zero);
+                    glBindTexture(0, texIDs[d->texTop]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightTop, lightTop, sel ? blueTint : lightTop);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(zero, one,  one);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(one,  one,  one);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(one,  one,  zero);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(zero, one,  zero);
+                    glEnd();
                 }
                 if (fBottom) {
-                    glColor3b(dr << 3, dg << 3, db << 3);
-                    glVertex3v16(zero, zero, zero);
-                    glVertex3v16(one,  zero, zero);
-                    glVertex3v16(one,  zero, one);
-                    glVertex3v16(zero, zero, one);
+                    glBindTexture(0, texIDs[d->texBottom]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightDark, lightDark, sel ? blueTint : lightDark);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(zero, zero, zero);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(one,  zero, zero);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(one,  zero, one);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(zero, zero, one);
+                    glEnd();
                 }
                 if (fFront) {
-                    glColor3b(sr << 3, sg << 3, sb << 3);
-                    glVertex3v16(zero, zero, one);
-                    glVertex3v16(one,  zero, one);
-                    glVertex3v16(one,  one,  one);
-                    glVertex3v16(zero, one,  one);
+                    glBindTexture(0, texIDs[d->texSide]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightSide, lightSide, sel ? blueTint : lightSide);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(zero, zero, one);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(one,  zero, one);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(one,  one,  one);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(zero, one,  one);
+                    glEnd();
                 }
                 if (fBack) {
-                    glColor3b(dr << 3, dg << 3, db << 3);
-                    glVertex3v16(one,  zero, zero);
-                    glVertex3v16(zero, zero, zero);
-                    glVertex3v16(zero, one,  zero);
-                    glVertex3v16(one,  one,  zero);
+                    glBindTexture(0, texIDs[d->texSide]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightDark, lightDark, sel ? blueTint : lightDark);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(one,  zero, zero);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(zero, zero, zero);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(zero, one,  zero);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(one,  one,  zero);
+                    glEnd();
                 }
                 if (fRight) {
-                    glColor3b(dr << 3, dg << 3, db << 3);
-                    glVertex3v16(one,  zero, one);
-                    glVertex3v16(one,  zero, zero);
-                    glVertex3v16(one,  one,  zero);
-                    glVertex3v16(one,  one,  one);
+                    glBindTexture(0, texIDs[d->texSide]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightDark, lightDark, sel ? blueTint : lightDark);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(one,  zero, one);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(one,  zero, zero);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(one,  one,  zero);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(one,  one,  one);
+                    glEnd();
                 }
                 if (fLeft) {
-                    glColor3b(sr << 3, sg << 3, sb << 3);
-                    glVertex3v16(zero, zero, zero);
-                    glVertex3v16(zero, zero, one);
-                    glVertex3v16(zero, one,  one);
-                    glVertex3v16(zero, one,  zero);
+                    glBindTexture(0, texIDs[d->texSide]);
+                    glBegin(GL_QUADS);
+                    glColor3b(lightSide, lightSide, sel ? blueTint : lightSide);
+                    glTexCoord2t16(uv0, uv1); glVertex3v16(zero, zero, zero);
+                    glTexCoord2t16(uv1, uv1); glVertex3v16(zero, zero, one);
+                    glTexCoord2t16(uv1, uv0); glVertex3v16(zero, one,  one);
+                    glTexCoord2t16(uv0, uv0); glVertex3v16(zero, one,  zero);
+                    glEnd();
                 }
-                glEnd();
+
                 glPopMatrix(1);
             }
         }
     }
 
-    // Draw crisp 2D crosshair directly in front of the camera via ortho projection
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(0, 256, 192, 0, -1, 1);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
+    // Draw first-person hand
+    drawFirstPersonHand();
 
+    // Draw crisp 2D crosshair centered on screen
     int cx = 128, cy = 96;
     glBegin(GL_QUADS);
     glColor3b(255, 255, 255);
@@ -372,14 +540,20 @@ static void renderSubUI(void) {
 }
 
 int main(void) {
+    // Enable VRAM Bank A for 3D textures
+    vramSetBankA(VRAM_A_TEXTURE);
+
     // Top screen: Hardware 3D (MODE_0_3D)
     videoSetMode(MODE_0_3D);
     glInit();
+    glEnable(GL_TEXTURE_2D);
     glEnable(GL_ANTIALIAS);
-    glClearColor(12, 20, 31, 31); // Sky blue background
+    glClearColor(12, 20, 31, 31); // Sky blue
     glClearPolyID(63);
     glClearDepth(0x7FFF);
     glViewport(0, 0, 255, 191);
+
+    generateTextures();
 
     // Bottom screen: 16-bit bitmap UI
     videoSetModeSub(MODE_5_2D);
@@ -404,9 +578,9 @@ int main(void) {
         bool moving = false;
 
         if (held & KEY_L) {
-            // Look mode while holding L
-            if (held & KEY_LEFT)  { yaw -= turnSpeed; subDirty = true; }
-            if (held & KEY_RIGHT) { yaw += turnSpeed; subDirty = true; }
+            // Fixed look controls (LEFT turns left, RIGHT turns right)
+            if (held & KEY_LEFT)  { yaw += turnSpeed; subDirty = true; }
+            if (held & KEY_RIGHT) { yaw -= turnSpeed; subDirty = true; }
             if (held & KEY_UP)    { pitch += pitchSpeed; if (pitch > 1.1f) pitch = 1.1f; }
             if (held & KEY_DOWN)  { pitch -= pitchSpeed; if (pitch < -1.1f) pitch = -1.1f; }
         } else {
@@ -414,8 +588,8 @@ int main(void) {
             float dx = 0.0f, dz = 0.0f;
             if (held & KEY_UP)    { dx += dirX * moveSpeed; dz += dirZ * moveSpeed; }
             if (held & KEY_DOWN)  { dx -= dirX * moveSpeed; dz -= dirZ * moveSpeed; }
-            if (held & KEY_LEFT)  { dx -= dirZ * moveSpeed; dz += dirX * moveSpeed; }
-            if (held & KEY_RIGHT) { dx += dirZ * moveSpeed; dz -= dirX * moveSpeed; }
+            if (held & KEY_LEFT)  { dx += dirZ * moveSpeed; dz -= dirX * moveSpeed; }
+            if (held & KEY_RIGHT) { dx -= dirZ * moveSpeed; dz += dirX * moveSpeed; }
 
             if (dx != 0.0f || dz != 0.0f) {
                 if (canMoveTo(px + dx, pz)) { px += dx; moving = true; subDirty = true; }
@@ -432,21 +606,33 @@ int main(void) {
             if (fabsf(bobOffset) < 0.002f) bobOffset = 0.0f;
         }
 
+        // Advance hand swing animation
+        if (handSwing > 0.0f) {
+            handSwing += 0.14f;
+            if (handSwing >= 1.0f) handSwing = 0.0f;
+        }
+
         // Height adjust
         if (down & KEY_X) { if (py < MAP_Y - 0.5f) py += 1.0f; }
         if (down & KEY_Y) { if (py > 1.5f) py -= 1.0f; }
 
         updateTargetBlock();
 
-        // Mine (B) & Place (A)
-        if ((down & KEY_B) && targetX >= 0) {
-            world[targetX][targetY][targetZ] = BLK_AIR;
-            subDirty = true;
-        }
-        if ((down & KEY_A) && placeX >= 0 && placeX < MAP_X && placeY >= 0 && placeY < MAP_Y && placeZ >= 0 && placeZ < MAP_Z) {
-            if (world[placeX][placeY][placeZ] == BLK_AIR) {
-                world[placeX][placeY][placeZ] = (u8)selectedBlock;
+        // Mine (B) & Place (A) — both trigger hand swing
+        if (down & KEY_B) {
+            handSwing = 0.01f;
+            if (targetX >= 0) {
+                world[targetX][targetY][targetZ] = BLK_AIR;
                 subDirty = true;
+            }
+        }
+        if (down & KEY_A) {
+            handSwing = 0.01f;
+            if (placeX >= 0 && placeX < MAP_X && placeY >= 0 && placeY < MAP_Y && placeZ >= 0 && placeZ < MAP_Z) {
+                if (world[placeX][placeY][placeZ] == BLK_AIR) {
+                    world[placeX][placeY][placeZ] = (u8)selectedBlock;
+                    subDirty = true;
+                }
             }
         }
 
