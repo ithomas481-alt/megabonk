@@ -8,7 +8,7 @@
 #define SCR_W 256
 #define SCR_H 192
 
-// 16-bit DS bitmap color macro (BIT 15 = opaque)
+// 16-bit DS bitmap color macro for the bottom screen (BIT 15 = opaque)
 #define COL(r, g, b) (RGB15((r), (g), (b)) | BIT(15))
 
 // World dimensions (16x16 grid, 8 blocks tall)
@@ -28,45 +28,45 @@ enum {
     BLK_COUNT
 };
 
-// Block Colors (Top / Side / Dark Side for shading)
+// Block Colors (RGB5 0..31)
 typedef struct {
-    u16 sideLight;
-    u16 sideDark;
-    u16 top;
+    u8 tr, tg, tb; // top
+    u8 sr, sg, sb; // side
+    u8 dr, dg, db; // dark side
+    u16 uiCol;     // bottom screen swatch
     const char *name;
 } BlockDef;
 
 static const BlockDef BLOCKS[BLK_COUNT] = {
-    { 0,               0,               0,               "AIR"   },
-    { COL(10, 22, 8),  COL(7, 16, 5),   COL(12, 26, 10), "GRASS" },
-    { COL(16, 10, 5),  COL(11, 7, 3),   COL(18, 12, 6),  "DIRT"  },
-    { COL(18, 18, 19), COL(12, 12, 13), COL(21, 21, 22), "STONE" },
-    { COL(19, 13, 6),  COL(14, 9, 4),   COL(22, 16, 9),  "WOOD"  },
-    { COL(22, 8, 7),   COL(16, 5, 4),   COL(24, 10, 8),  "BRICK" },
-    { COL(14, 24, 29), COL(10, 19, 24), COL(18, 28, 31), "GLASS" },
+    {  0,  0,  0,   0,  0,  0,   0,  0,  0, 0,               "AIR"   },
+    { 10, 25,  9,   8, 19,  7,   6, 14,  5, COL(10, 25,  9), "GRASS" },
+    { 17, 11,  5,  14,  9,  4,  10,  6,  3, COL(17, 11,  5), "DIRT"  },
+    { 20, 20, 21,  16, 16, 17,  12, 12, 13, COL(20, 20, 21), "STONE" },
+    { 21, 15,  8,  17, 12,  6,  13,  9,  4, COL(21, 15,  8), "WOOD"  },
+    { 23,  8,  7,  19,  6,  5,  14,  4,  4, COL(23,  8,  7), "BRICK" },
+    { 17, 27, 31,  13, 22, 27,  10, 18, 22, COL(17, 27, 31), "GLASS" },
 };
 
-// Offscreen buffers
-static u16 topBuf[SCR_W * SCR_H];
+// Bottom screen offscreen buffer
 static u16 subBuf[SCR_W * SCR_H];
-static u16 *vramTop = NULL;
 static u16 *vramSub = NULL;
 
 static u8 world[MAP_X][MAP_Y][MAP_Z];
 static bool subDirty = true;
 static int frameCount = 0;
 
-// Player state
-static float px = 8.5f, py = 3.2f, pz = 8.5f;
-static float yaw = 0.0f;    // left/right look angle (radians)
-static float pitch = 0.0f;  // up/down look offset (pixels)
+// Player state (eye height = py)
+static float px = 8.5f, py = 3.6f, pz = 9.5f;
+static float yaw = 3.14159f; // radians (facing -Z initially toward the hut)
+static float pitch = 0.0f;   // radians (-1.1..+1.1)
 static float bobPhase = 0.0f;
 static float bobOffset = 0.0f;
 static int selectedBlock = BLK_GRASS;
+
 static int targetX = -1, targetY = -1, targetZ = -1;
 static int placeX = -1, placeY = -1, placeZ = -1;
 
-// Simple 3x5 bitmap font
+// Simple 3x5 bitmap font for bottom screen UI
 static const u8 FONT_3X5[36][5] = {
     {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1}, // 0-4
     {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7}, // 5-9
@@ -122,194 +122,197 @@ static inline u8 getBlock(int x, int y, int z) {
 }
 
 static bool canMoveTo(float nx, float nz) {
-    const float margin = 0.22f;
-    int minX = (int)(nx - margin);
-    int maxX = (int)(nx + margin);
-    int minZ = (int)(nz - margin);
-    int maxZ = (int)(nz + margin);
-    int ey = (int)py;
+    const float margin = 0.25f;
     if (nx < 0.5f || nx > MAP_X - 0.5f || nz < 0.5f || nz > MAP_Z - 0.5f)
         return false;
-    return getBlock(minX, ey, minZ) == BLK_AIR &&
-           getBlock(maxX, ey, minZ) == BLK_AIR &&
-           getBlock(minX, ey, maxZ) == BLK_AIR &&
-           getBlock(maxX, ey, maxZ) == BLK_AIR;
+    int ey = (int)py;
+    int fy = (int)(py - 0.8f);
+    int xs[2] = { (int)(nx - margin), (int)(nx + margin) };
+    int zs[2] = { (int)(nz - margin), (int)(nz + margin) };
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 2; j++) {
+            if (getBlock(xs[i], ey, zs[j]) != BLK_AIR) return false;
+            if (fy >= 0 && fy != ey && getBlock(xs[i], fy, zs[j]) != BLK_AIR) return false;
+        }
+    }
+    return true;
 }
 
 static void generateWorld(void) {
     memset(world, BLK_AIR, sizeof(world));
     for (int x = 0; x < MAP_X; x++) {
         for (int z = 0; z < MAP_Z; z++) {
-            int h = 2;
-            if (x < 4 || z < 4 || x > 12 || z > 12) h = 3;
-            if ((x + z) % 7 == 0 && h < 3) h = 3;
-            for (int y = 0; y < h; y++) {
-                if (y == 0) world[x][y][z] = BLK_STONE;
-                else if (y == h - 1) world[x][y][z] = BLK_GRASS;
-                else world[x][y][z] = BLK_DIRT;
-            }
+            world[x][0][z] = BLK_STONE;
+            world[x][1][z] = BLK_DIRT;
+            world[x][2][z] = BLK_GRASS;
         }
     }
-    // Starter wooden/brick hut
+    // Starter brick & wood hut sitting cleanly on the flat ground
     for (int x = 6; x <= 10; x++) {
         for (int z = 2; z <= 5; z++) {
             if (x == 6 || x == 10 || z == 2 || z == 5) {
-                world[x][2][z] = BLK_BRICK;
-                world[x][3][z] = BLK_WOOD;
+                world[x][3][z] = BLK_BRICK;
+                world[x][4][z] = BLK_WOOD;
                 if (x == 8 && z == 5) {
-                    world[x][2][z] = BLK_AIR;
                     world[x][3][z] = BLK_AIR;
+                    world[x][4][z] = BLK_AIR;
                 }
             }
-            world[x][4][z] = BLK_WOOD;
+            world[x][5][z] = BLK_WOOD;
         }
     }
-    px = 8.5f; pz = 9.5f; py = 3.2f; yaw = 3.14159f; pitch = 0.0f;
+    px = 8.5f; py = 4.6f; pz = 10.5f;
+    yaw = 3.14159f; pitch = 0.0f;
     bobPhase = 0.0f; bobOffset = 0.0f;
     subDirty = true;
 }
 
-// Fast DDA raycast with true 1x1 blocks, fixed depth order, full-block highlight, bobble & cursor
-static void render3D(void) {
-    int horizon = (SCR_H / 2) + (int)pitch + (int)bobOffset;
-    u16 skyTop = COL(8, 16, 29);
-    u16 skyBot = COL(18, 25, 31);
-    u16 groundCol = COL(8, 14, 7);
+// 3D ray march from camera eye to find targeted block & placement spot
+static void updateTargetBlock(void) {
+    float cp = cosf(pitch);
+    float dx = sinf(yaw) * cp;
+    float dy = sinf(pitch);
+    float dz = cosf(yaw) * cp;
 
-    // Fill sky gradient & ground backdrop split at horizon
-    for (int y = 0; y < SCR_H; y++) {
-        u16 c = (y < horizon)
-            ? ((y < horizon / 2) ? skyTop : skyBot)
-            : groundCol;
-        u16 *row = &topBuf[y * SCR_W];
-        for (int x = 0; x < SCR_W; x++) row[x] = c;
+    targetX = targetY = targetZ = -1;
+    placeX = placeY = placeZ = -1;
+
+    int lastX = (int)px, lastY = (int)py, lastZ = (int)pz;
+    for (float t = 0.2f; t <= 6.0f; t += 0.08f) {
+        int bx = (int)floorf(px + dx * t);
+        int by = (int)floorf((py + bobOffset) + dy * t);
+        int bz = (int)floorf(pz + dz * t);
+        if (bx < 0 || bx >= MAP_X || by < 0 || by >= MAP_Y || bz < 0 || bz >= MAP_Z)
+            break;
+        if (world[bx][by][bz] != BLK_AIR) {
+            targetX = bx; targetY = by; targetZ = bz;
+            placeX = lastX; placeY = lastY; placeZ = lastZ;
+            return;
+        }
+        lastX = bx; lastY = by; lastZ = bz;
     }
+}
 
-    float dirX = sinf(yaw);
-    float dirZ = cosf(yaw);
-    // 0.666f plane matches the DS 4:3 screen aspect ratio for true 1x1 square blocks
-    float planeX = dirZ * 0.666f;
-    float planeZ = -dirX * 0.666f;
-    float projScale = (float)SCR_H;
+// Draw only exposed faces of each 1x1x1 cube using DS hardware 3D
+static void render3D(void) {
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(65, 256.0 / 192.0, 0.1, 40.0);
 
-    // Track next frame's target separately so the current highlight never splits in half
-    int nextTargetX = -1, nextTargetY = -1, nextTargetZ = -1;
-    int nextPlaceX = -1, nextPlaceY = -1, nextPlaceZ = -1;
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
 
-    // 128 vertical columns (2px wide each)
-    for (int col = 0; col < 128; col++) {
-        float camX = 2.0f * col / 128.0f - 1.0f;
-        float rdx = dirX + planeX * camX;
-        float rdz = dirZ + planeZ * camX;
+    float cp = cosf(pitch);
+    float eyeY = py + bobOffset;
+    float lookX = px + sinf(yaw) * cp;
+    float lookY = eyeY + sinf(pitch);
+    float lookZ = pz + cosf(yaw) * cp;
 
-        int mapX = (int)px;
-        int mapZ = (int)pz;
+    gluLookAt(
+        px, eyeY, pz,
+        lookX, lookY, lookZ,
+        0.0f, 1.0f, 0.0f
+    );
 
-        float deltaDistX = (rdx == 0.0f) ? 1e30f : fabsf(1.0f / rdx);
-        float deltaDistZ = (rdz == 0.0f) ? 1e30f : fabsf(1.0f / rdz);
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_BACK);
 
-        int stepX, stepZ;
-        float sideDistX, sideDistZ;
+    glBegin(GL_QUADS);
+    for (int x = 0; x < MAP_X; x++) {
+        for (int y = 0; y < MAP_Y; y++) {
+            for (int z = 0; z < MAP_Z; z++) {
+                u8 b = world[x][y][z];
+                if (b == BLK_AIR) continue;
 
-        if (rdx < 0) { stepX = -1; sideDistX = (px - mapX) * deltaDistX; }
-        else         { stepX =  1; sideDistX = (mapX + 1.0f - px) * deltaDistX; }
+                bool sel = (x == targetX && y == targetY && z == targetZ);
+                const BlockDef *d = &BLOCKS[b];
+                u8 tr = sel ? 31 : d->tr, tg = sel ? 31 : d->tg, tb = sel ? 18 : d->tb;
+                u8 sr = sel ? 31 : d->sr, sg = sel ? 31 : d->sg, sb = sel ? 18 : d->sb;
+                u8 dr = sel ? 28 : d->dr, dg = sel ? 28 : d->dg, db = sel ? 12 : d->db;
 
-        if (rdz < 0) { stepZ = -1; sideDistZ = (pz - mapZ) * deltaDistZ; }
-        else         { stepZ =  1; sideDistZ = (mapZ + 1.0f - pz) * deltaDistZ; }
+                v16 x0 = floattov16((float)x);
+                v16 x1 = floattov16((float)(x + 1));
+                v16 y0 = floattov16((float)y);
+                v16 y1 = floattov16((float)(y + 1));
+                v16 z0 = floattov16((float)z);
+                v16 z1 = floattov16((float)(z + 1));
 
-        int hit = 0, side = 0;
-        int hitY = (int)py;
-        int lastX = mapX, lastZ = mapZ;
-        int maxLowerY = SCR_H; // Clips farther lower blocks behind closer ones
-
-        for (int step = 0; step < 22; step++) {
-            lastX = mapX; lastZ = mapZ;
-            if (sideDistX < sideDistZ) {
-                sideDistX += deltaDistX;
-                mapX += stepX;
-                side = 0;
-            } else {
-                sideDistZ += deltaDistZ;
-                mapZ += stepZ;
-                side = 1;
-            }
-            if (mapX < 0 || mapX >= MAP_X || mapZ < 0 || mapZ >= MAP_Z) break;
-
-            int checkY = (int)py;
-
-            // Lower step block (draw only closer unoccluded vertical span)
-            if (getBlock(mapX, checkY - 1, mapZ) != BLK_AIR && getBlock(mapX, checkY, mapZ) == BLK_AIR) {
-                float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
-                if (perp < 0.1f) perp = 0.1f;
-                int lineH = (int)(projScale / perp);
-                int y1 = horizon + (int)((py - (float)checkY) * lineH);
-                int y2 = y1 + lineH;
-                if (y1 < 0) y1 = 0;
-                if (y2 >= maxLowerY) y2 = maxLowerY - 1;
-                if (y1 <= y2) {
-                    u8 b = getBlock(mapX, checkY - 1, mapZ);
-                    u16 bc = (side == 0) ? BLOCKS[b].sideLight : BLOCKS[b].sideDark;
-                    for (int y = y1; y <= y2; y++) {
-                        topBuf[y * SCR_W + col * 2] = bc;
-                        topBuf[y * SCR_W + col * 2 + 1] = bc;
-                    }
-                    maxLowerY = y1;
+                // Top (+Y)
+                if (getBlock(x, y + 1, z) == BLK_AIR) {
+                    glColor3b(tr << 3, tg << 3, tb << 3);
+                    glVertex3v16(x0, y1, z1);
+                    glVertex3v16(x1, y1, z1);
+                    glVertex3v16(x1, y1, z0);
+                    glVertex3v16(x0, y1, z0);
+                }
+                // Bottom (-Y)
+                if (getBlock(x, y - 1, z) == BLK_AIR) {
+                    glColor3b(dr << 3, dg << 3, db << 3);
+                    glVertex3v16(x0, y0, z0);
+                    glVertex3v16(x1, y0, z0);
+                    glVertex3v16(x1, y0, z1);
+                    glVertex3v16(x0, y0, z1);
+                }
+                // Front (+Z)
+                if (getBlock(x, y, z + 1) == BLK_AIR) {
+                    glColor3b(sr << 3, sg << 3, sb << 3);
+                    glVertex3v16(x0, y0, z1);
+                    glVertex3v16(x1, y0, z1);
+                    glVertex3v16(x1, y1, z1);
+                    glVertex3v16(x0, y1, z1);
+                }
+                // Back (-Z)
+                if (getBlock(x, y, z - 1) == BLK_AIR) {
+                    glColor3b(dr << 3, dg << 3, db << 3);
+                    glVertex3v16(x1, y0, z0);
+                    glVertex3v16(x0, y0, z0);
+                    glVertex3v16(x0, y1, z0);
+                    glVertex3v16(x1, y1, z0);
+                }
+                // Right (+X)
+                if (getBlock(x + 1, y, z) == BLK_AIR) {
+                    glColor3b(dr << 3, dg << 3, db << 3);
+                    glVertex3v16(x1, y0, z1);
+                    glVertex3v16(x1, y0, z0);
+                    glVertex3v16(x1, y1, z0);
+                    glVertex3v16(x1, y1, z1);
+                }
+                // Left (-X)
+                if (getBlock(x - 1, y, z) == BLK_AIR) {
+                    glColor3b(sr << 3, sg << 3, sb << 3);
+                    glVertex3v16(x0, y0, z0);
+                    glVertex3v16(x0, y0, z1);
+                    glVertex3v16(x0, y1, z1);
+                    glVertex3v16(x0, y1, z0);
                 }
             }
-
-            if (getBlock(mapX, checkY, mapZ) != BLK_AIR) {
-                hit = getBlock(mapX, checkY, mapZ);
-                hitY = checkY;
-                break;
-            }
-        }
-
-        if (hit) {
-            float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
-            if (perp < 0.1f) perp = 0.1f;
-
-            if (col == 64 && perp < 6.0f) {
-                nextTargetX = mapX; nextTargetY = hitY; nextTargetZ = mapZ;
-                nextPlaceX = lastX; nextPlaceY = hitY; nextPlaceZ = lastZ;
-            }
-
-            // True 1x1 block vertical span
-            int lineH = (int)(projScale / perp);
-            int y1 = horizon - lineH / 2;
-            int y2 = horizon + lineH / 2;
-            if (y1 < 0) y1 = 0;
-            if (y2 >= SCR_H) y2 = SCR_H - 1;
-
-            u16 bc = (side == 0) ? BLOCKS[hit].sideLight : BLOCKS[hit].sideDark;
-            bool isTarget = (mapX == targetX && hitY == targetY && mapZ == targetZ);
-            if (isTarget) {
-                bc = COL(31, 31, 20);
-            }
-            for (int y = y1; y <= y2; y++) {
-                u16 pxCol = (y == y1 || y == y2) ? COL(4, 4, 4) : bc;
-                topBuf[y * SCR_W + col * 2] = pxCol;
-                topBuf[y * SCR_W + col * 2 + 1] = pxCol;
-            }
         }
     }
+    glEnd();
 
-    // Commit target after entire frame has been drawn
-    targetX = nextTargetX; targetY = nextTargetY; targetZ = nextTargetZ;
-    placeX = nextPlaceX; placeY = nextPlaceY; placeZ = nextPlaceZ;
+    // Draw crisp 2D crosshair directly in front of the camera via ortho projection
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, 256, 192, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
 
-    // Outlined cursor / crosshair (turns gold center dot when targeting a block)
-    int cx = SCR_W / 2;
-    int cy = SCR_H / 2;
-    // Dark outline
-    drawRect(topBuf, cx - 6, cy - 1, 13, 3, COL(2, 2, 3));
-    drawRect(topBuf, cx - 1, cy - 6, 3, 13, COL(2, 2, 3));
-    // White arms
-    drawRect(topBuf, cx - 5, cy, 4, 1, COL(31, 31, 31));
-    drawRect(topBuf, cx + 2, cy, 4, 1, COL(31, 31, 31));
-    drawRect(topBuf, cx, cy - 5, 1, 4, COL(31, 31, 31));
-    drawRect(topBuf, cx, cy + 2, 1, 4, COL(31, 31, 31));
-    // Center dot
-    drawRect(topBuf, cx, cy, 1, 1, (targetX >= 0) ? COL(31, 30, 8) : COL(24, 24, 24));
+    int cx = 128, cy = 96;
+    glBegin(GL_QUADS);
+    // Horizontal bar
+    glColor3b(255, 255, 255);
+    glVertex3v16(cx - 5, cy, 0);
+    glVertex3v16(cx + 6, cy, 0);
+    glVertex3v16(cx + 6, cy + 1, 0);
+    glVertex3v16(cx - 5, cy + 1, 0);
+    // Vertical bar
+    glVertex3v16(cx, cy - 5, 0);
+    glVertex3v16(cx + 1, cy - 5, 0);
+    glVertex3v16(cx + 1, cy + 6, 0);
+    glVertex3v16(cx, cy + 6, 0);
+    glEnd();
+
+    glFlush(0);
 }
 
 static void renderSubUI(void) {
@@ -317,7 +320,7 @@ static void renderSubUI(void) {
 
     // Header
     drawRect(subBuf, 0, 0, SCR_W, 20, COL(2, 3, 5));
-    drawText(subBuf, 8, 5, "CRAFTDS", COL(12, 28, 12), 2);
+    drawText(subBuf, 8, 5, "CRAFTDS 3D", COL(12, 28, 12), 2);
     drawText(subBuf, 152, 7, "A PLACE B MINE", COL(24, 24, 24), 1);
 
     // 2D Top-Down Minimap
@@ -329,7 +332,7 @@ static void renderSubUI(void) {
             for (int y = MAP_Y - 1; y >= 0; y--) {
                 u8 b = world[x][y][z];
                 if (b != BLK_AIR) {
-                    c = BLOCKS[b].top;
+                    c = BLOCKS[b].uiCol;
                     break;
                 }
             }
@@ -347,7 +350,7 @@ static void renderSubUI(void) {
     drawText(subBuf, 128, 64, "X Y HEIGHT",     COL(20, 28, 20), 1);
     drawText(subBuf, 128, 78, "START NEW MAP",  COL(28, 22, 12), 1);
     drawText(subBuf, 128, 98, "HOLD:",          COL(18, 18, 20), 1);
-    drawText(subBuf, 160, 98, BLOCKS[selectedBlock].name, BLOCKS[selectedBlock].top, 1);
+    drawText(subBuf, 160, 98, BLOCKS[selectedBlock].name, BLOCKS[selectedBlock].uiCol, 1);
 
     // Touchable Hotbar
     int barY = 140;
@@ -359,23 +362,25 @@ static void renderSubUI(void) {
         bool sel = (selectedBlock == i);
         drawRect(subBuf, sx - 2, barY - 2, slotW + 4, 42, sel ? COL(31, 31, 10) : COL(9, 10, 12));
         drawRect(subBuf, sx, barY, slotW, 38, COL(3, 4, 6));
-        drawRect(subBuf, sx + 8, barY + 6, 22, 18, BLOCKS[i].top);
-        drawRect(subBuf, sx + 8, barY + 18, 22, 6, BLOCKS[i].sideDark);
+        drawRect(subBuf, sx + 8, barY + 6, 22, 18, BLOCKS[i].uiCol);
         drawText(subBuf, sx + 4, barY + 29, BLOCKS[i].name, sel ? COL(31, 31, 31) : COL(18, 18, 18), 1);
     }
 }
 
 int main(void) {
-    videoSetMode(MODE_5_2D);
+    // Top screen: Hardware 3D (MODE_0_3D)
+    videoSetMode(MODE_0_3D);
+    glInit();
+    glEnable(GL_ANTIALIAS);
+    glClearColor(12, 20, 31, 31); // Sky blue background
+    glClearPolyID(63);
+    glClearDepth(0x7FFF);
+    glViewport(0, 0, 255, 191);
+
+    // Bottom screen: 16-bit bitmap UI
     videoSetModeSub(MODE_5_2D);
-
-    vramSetBankA(VRAM_A_MAIN_BG);
     vramSetBankC(VRAM_C_SUB_BG);
-
-    int bgMain = bgInit(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    int bgSub  = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-
-    vramTop = bgGetGfxPtr(bgMain);
+    int bgSub = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
     vramSub = bgGetGfxPtr(bgSub);
 
     generateWorld();
@@ -389,7 +394,7 @@ int main(void) {
 
         float moveSpeed = 0.085f;
         float turnSpeed = 0.055f;
-        float pitchSpeed = 3.0f;
+        float pitchSpeed = 0.045f;
         float dirX = sinf(yaw);
         float dirZ = cosf(yaw);
         bool moving = false;
@@ -398,10 +403,10 @@ int main(void) {
             // Look mode while holding L
             if (held & KEY_LEFT)  { yaw -= turnSpeed; subDirty = true; }
             if (held & KEY_RIGHT) { yaw += turnSpeed; subDirty = true; }
-            if (held & KEY_UP)    { pitch += pitchSpeed; if (pitch > 50.0f) pitch = 50.0f; }
-            if (held & KEY_DOWN)  { pitch -= pitchSpeed; if (pitch < -50.0f) pitch = -50.0f; }
+            if (held & KEY_UP)    { pitch += pitchSpeed; if (pitch > 1.1f) pitch = 1.1f; }
+            if (held & KEY_DOWN)  { pitch -= pitchSpeed; if (pitch < -1.1f) pitch = -1.1f; }
         } else {
-            // Move mode (forward/back + strafe) with wall sliding collision
+            // Move mode (forward/back + strafe) with collision sliding
             float dx = 0.0f, dz = 0.0f;
             if (held & KEY_UP)    { dx += dirX * moveSpeed; dz += dirZ * moveSpeed; }
             if (held & KEY_DOWN)  { dx -= dirX * moveSpeed; dz -= dirZ * moveSpeed; }
@@ -416,23 +421,25 @@ int main(void) {
 
         // Smooth movement bobble
         if (moving) {
-            bobPhase += 0.28f;
-            bobOffset = sinf(bobPhase) * 3.0f;
+            bobPhase += 0.25f;
+            bobOffset = sinf(bobPhase) * 0.05f;
         } else {
-            bobOffset *= 0.78f;
-            if (fabsf(bobOffset) < 0.08f) bobOffset = 0.0f;
+            bobOffset *= 0.80f;
+            if (fabsf(bobOffset) < 0.002f) bobOffset = 0.0f;
         }
 
         // Height adjust
-        if (down & KEY_X) { if (py < MAP_Y - 1.2f) py += 1.0f; }
-        if (down & KEY_Y) { if (py > 1.2f) py -= 1.0f; }
+        if (down & KEY_X) { if (py < MAP_Y - 0.5f) py += 1.0f; }
+        if (down & KEY_Y) { if (py > 1.5f) py -= 1.0f; }
+
+        updateTargetBlock();
 
         // Mine (B) & Place (A)
         if ((down & KEY_B) && targetX >= 0) {
             world[targetX][targetY][targetZ] = BLK_AIR;
             subDirty = true;
         }
-        if ((down & KEY_A) && placeX >= 0 && placeX < MAP_X && placeZ >= 0 && placeZ < MAP_Z) {
+        if ((down & KEY_A) && placeX >= 0 && placeX < MAP_X && placeY >= 0 && placeY < MAP_Y && placeZ >= 0 && placeZ < MAP_Z) {
             if (world[placeX][placeY][placeZ] == BLK_AIR) {
                 world[placeX][placeY][placeZ] = (u8)selectedBlock;
                 subDirty = true;
@@ -455,16 +462,12 @@ int main(void) {
         render3D();
         if (subDirty || (++frameCount % 15 == 0)) {
             renderSubUI();
-        }
-
-        DC_FlushRange(topBuf, sizeof(topBuf));
-        if (subDirty) DC_FlushRange(subBuf, sizeof(subBuf));
-
-        swiWaitForVBlank();
-        dmaCopy(topBuf, vramTop, sizeof(topBuf));
-        if (subDirty) {
+            DC_FlushRange(subBuf, sizeof(subBuf));
+            swiWaitForVBlank();
             dmaCopy(subBuf, vramSub, sizeof(subBuf));
             subDirty = false;
+        } else {
+            swiWaitForVBlank();
         }
     }
 
