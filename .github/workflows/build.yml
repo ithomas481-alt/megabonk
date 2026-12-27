@@ -2,6 +2,7 @@ name: Build NDS ROM
 
 on:
   push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -10,11 +11,14 @@ jobs:
     container:
       image: devkitpro/devkitarm:latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Compile ROM
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with make
         run: make
-      - name: Upload .nds artifact
+
+      - name: Upload NDS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: megabonk-ds
+          name: craft-ds
           path: "*.nds"
