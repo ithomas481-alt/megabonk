@@ -58,12 +58,13 @@ static int frameCount = 0;
 
 // Player state
 static float px = 8.5f, py = 3.2f, pz = 8.5f;
-static float yaw = 0.0f; // radians
+static float yaw = 0.0f;    // left/right look angle (radians)
+static float pitch = 0.0f;  // up/down look offset (pixels)
 static int selectedBlock = BLK_GRASS;
 static int targetX = -1, targetY = -1, targetZ = -1;
 static int placeX = -1, placeY = -1, placeZ = -1;
 
-// Simple 3x5 bitmap font (subset for HUD)
+// Simple 3x5 bitmap font
 static const u8 FONT_3X5[36][5] = {
     {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1}, // 0-4
     {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7}, // 5-9
@@ -121,9 +122,8 @@ static void generateWorld(void) {
     memset(world, BLK_AIR, sizeof(world));
     for (int x = 0; x < MAP_X; x++) {
         for (int z = 0; z < MAP_Z; z++) {
-            // Gentle rolling hills
             int h = 2;
-            if ((x < 4 || z < 4 || x > 12 || z > 12)) h = 3;
+            if (x < 4 || z < 4 || x > 12 || z > 12) h = 3;
             if ((x + z) % 7 == 0 && h < 3) h = 3;
             for (int y = 0; y < h; y++) {
                 if (y == 0) world[x][y][z] = BLK_STONE;
@@ -132,21 +132,21 @@ static void generateWorld(void) {
             }
         }
     }
-    // Add a starter wooden/brick hut
+    // Starter wooden/brick hut
     for (int x = 6; x <= 10; x++) {
         for (int z = 2; z <= 5; z++) {
             if (x == 6 || x == 10 || z == 2 || z == 5) {
                 world[x][2][z] = BLK_BRICK;
                 world[x][3][z] = BLK_WOOD;
                 if (x == 8 && z == 5) {
-                    world[x][2][z] = BLK_AIR; // doorway
+                    world[x][2][z] = BLK_AIR;
                     world[x][3][z] = BLK_AIR;
                 }
             }
             world[x][4][z] = BLK_WOOD;
         }
     }
-    px = 8.5f; pz = 9.5f; py = 3.2f; yaw = 3.14159f;
+    px = 8.5f; pz = 9.5f; py = 3.2f; yaw = 3.14159f; pitch = 0.0f;
     subDirty = true;
 }
 
@@ -156,16 +156,17 @@ static inline u8 getBlock(int x, int y, int z) {
     return world[x][y][z];
 }
 
-// Fast DDA raycast for the top screen 3D view (2x2 pixel blocks for smooth DSi FPS)
+// Fast DDA raycast with true 1x1 block aspect ratio and pitch support
 static void render3D(void) {
+    int horizon = (SCR_H / 2) + (int)pitch;
     u16 skyTop = COL(8, 16, 29);
     u16 skyBot = COL(18, 25, 31);
     u16 groundCol = COL(8, 14, 7);
 
-    // Fill sky gradient & ground backdrop
+    // Fill sky gradient & ground backdrop split at horizon
     for (int y = 0; y < SCR_H; y++) {
-        u16 c = (y < SCR_H / 2)
-            ? ((y < SCR_H / 4) ? skyTop : skyBot)
+        u16 c = (y < horizon)
+            ? ((y < horizon / 2) ? skyTop : skyBot)
             : groundCol;
         u16 *row = &topBuf[y * SCR_W];
         for (int x = 0; x < SCR_W; x++) row[x] = c;
@@ -173,13 +174,17 @@ static void render3D(void) {
 
     float dirX = sinf(yaw);
     float dirZ = cosf(yaw);
-    float planeX = dirZ * 0.72f;
-    float planeZ = -dirX * 0.72f;
+    // 0.666f plane matches the DS 4:3 screen aspect ratio for true 1x1 square blocks
+    float planeX = dirZ * 0.666f;
+    float planeZ = -dirX * 0.666f;
+
+    // Focal length matched to horizontal FOV so 1 unit wide == 1 unit tall
+    float projScale = (float)SCR_H;
 
     targetX = targetY = targetZ = -1;
     placeX = placeY = placeZ = -1;
 
-    // 128 vertical columns (2px wide each) for crisp, fast software rendering
+    // 128 vertical columns (2px wide each)
     for (int col = 0; col < 128; col++) {
         float camX = 2.0f * col / 128.0f - 1.0f;
         float rdx = dirX + planeX * camX;
@@ -217,28 +222,31 @@ static void render3D(void) {
             }
             if (mapX < 0 || mapX >= MAP_X || mapZ < 0 || mapZ >= MAP_Z) break;
 
-            // Check block column at player eye height or one below
             int checkY = (int)py;
+            // Lower step block (1x1 height directly beneath eye level)
+            if (getBlock(mapX, checkY - 1, mapZ) != BLK_AIR && getBlock(mapX, checkY, mapZ) == BLK_AIR) {
+                float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
+                if (perp < 0.1f) perp = 0.1f;
+                int lineH = (int)(projScale / perp);
+                // Bottom block spans from 0 to +1 below camera eye level
+                int y1 = horizon + (int)((py - (float)checkY) * lineH);
+                int y2 = y1 + lineH;
+                if (y1 < 0) y1 = 0;
+                if (y2 >= SCR_H) y2 = SCR_H - 1;
+                if (y1 <= y2) {
+                    u8 b = getBlock(mapX, checkY - 1, mapZ);
+                    u16 bc = (side == 0) ? BLOCKS[b].sideLight : BLOCKS[b].sideDark;
+                    for (int y = y1; y <= y2; y++) {
+                        topBuf[y * SCR_W + col * 2] = bc;
+                        topBuf[y * SCR_W + col * 2 + 1] = bc;
+                    }
+                }
+            }
+
             if (getBlock(mapX, checkY, mapZ) != BLK_AIR) {
                 hit = getBlock(mapX, checkY, mapZ);
                 hitY = checkY;
                 break;
-            }
-            if (getBlock(mapX, checkY - 1, mapZ) != BLK_AIR) {
-                // Draw shorter step block
-                float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
-                if (perp < 0.1f) perp = 0.1f;
-                int lineH = (int)(SCR_H / perp);
-                int y1 = (SCR_H / 2) + lineH / 8;
-                int y2 = (SCR_H / 2) + lineH / 2;
-                if (y1 < 0) y1 = 0;
-                if (y2 >= SCR_H) y2 = SCR_H - 1;
-                u8 b = getBlock(mapX, checkY - 1, mapZ);
-                u16 bc = (side == 0) ? BLOCKS[b].sideLight : BLOCKS[b].sideDark;
-                for (int y = y1; y <= y2; y++) {
-                    topBuf[y * SCR_W + col * 2] = bc;
-                    topBuf[y * SCR_W + col * 2 + 1] = bc;
-                }
             }
         }
 
@@ -246,20 +254,19 @@ static void render3D(void) {
             float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
             if (perp < 0.1f) perp = 0.1f;
 
-            // Save center crosshair target for mining/placing
             if (col == 64 && perp < 6.0f) {
                 targetX = mapX; targetY = hitY; targetZ = mapZ;
                 placeX = lastX; placeY = hitY; placeZ = lastZ;
             }
 
-            int lineH = (int)(SCR_H / perp);
-            int y1 = -lineH / 2 + SCR_H / 2;
-            int y2 =  lineH / 2 + SCR_H / 2;
+            // True 1x1 block vertical span
+            int lineH = (int)(projScale / perp);
+            int y1 = horizon - lineH / 2;
+            int y2 = horizon + lineH / 2;
             if (y1 < 0) y1 = 0;
             if (y2 >= SCR_H) y2 = SCR_H - 1;
 
             u16 bc = (side == 0) ? BLOCKS[hit].sideLight : BLOCKS[hit].sideDark;
-            // Highlight targeted block edge
             if (mapX == targetX && hitY == targetY && mapZ == targetZ) {
                 bc = COL(31, 31, 20);
             }
@@ -276,9 +283,7 @@ static void render3D(void) {
     drawRect(topBuf, SCR_W / 2, SCR_H / 2 - 4, 1, 9, COL(31, 31, 31));
 }
 
-// Render bottom screen UI (minimap + touchable hotbar)
 static void renderSubUI(void) {
-    // Dark slate background
     for (int i = 0; i < SCR_W * SCR_H; i++) subBuf[i] = COL(4, 5, 7);
 
     // Header
@@ -286,7 +291,7 @@ static void renderSubUI(void) {
     drawText(subBuf, 8, 5, "CRAFTDS", COL(12, 28, 12), 2);
     drawText(subBuf, 152, 7, "A PLACE B MINE", COL(24, 24, 24), 1);
 
-    // 2D Top-Down Minimap (left side)
+    // 2D Top-Down Minimap
     int mmX = 12, mmY = 28, cell = 6;
     drawRect(subBuf, mmX - 2, mmY - 2, MAP_X * cell + 4, MAP_Z * cell + 4, COL(12, 12, 14));
     for (int x = 0; x < MAP_X; x++) {
@@ -302,21 +307,20 @@ static void renderSubUI(void) {
             drawRect(subBuf, mmX + x * cell, mmY + z * cell, cell - 1, cell - 1, c);
         }
     }
-    // Player dot on minimap
     int pmmX = mmX + (int)(px * cell);
     int pmmZ = mmY + (int)(pz * cell);
     drawRect(subBuf, pmmX - 2, pmmZ - 2, 4, 4, COL(31, 8, 8));
 
-    // Controls hint panel (right side)
+    // Controls hint panel
     drawRect(subBuf, 120, 28, 124, 96, COL(6, 7, 10));
-    drawText(subBuf, 128, 36, "DPAD MOVE TURN", COL(26, 26, 26), 1);
-    drawText(subBuf, 128, 50, "R HOLD STRAFE",  COL(20, 24, 28), 1);
+    drawText(subBuf, 128, 36, "DPAD MOVE",      COL(26, 26, 26), 1);
+    drawText(subBuf, 128, 50, "HOLD L LOOK",    COL(20, 28, 28), 1);
     drawText(subBuf, 128, 64, "X Y HEIGHT",     COL(20, 28, 20), 1);
     drawText(subBuf, 128, 78, "START NEW MAP",  COL(28, 22, 12), 1);
     drawText(subBuf, 128, 98, "HOLD:",          COL(18, 18, 20), 1);
     drawText(subBuf, 160, 98, BLOCKS[selectedBlock].name, BLOCKS[selectedBlock].top, 1);
 
-    // Touchable Hotbar at bottom (6 blocks)
+    // Touchable Hotbar
     int barY = 140;
     int slotW = 38;
     int gap = 4;
@@ -333,7 +337,6 @@ static void renderSubUI(void) {
 }
 
 int main(void) {
-    // Configure dual 16-bit bitmap screens
     videoSetMode(MODE_5_2D);
     videoSetModeSub(MODE_5_2D);
 
@@ -355,24 +358,25 @@ int main(void) {
 
         if (down & KEY_START) generateWorld();
 
-        // Movement & turning
         float moveSpeed = 0.085f;
-        float turnSpeed = 0.06f;
+        float turnSpeed = 0.055f;
+        float pitchSpeed = 3.0f;
         float dirX = sinf(yaw);
         float dirZ = cosf(yaw);
 
-        if (held & KEY_R) {
-            // Strafe
-            if (held & KEY_LEFT)  { px -= dirZ * moveSpeed; pz += dirX * moveSpeed; subDirty = true; }
-            if (held & KEY_RIGHT) { px += dirZ * moveSpeed; pz -= dirX * moveSpeed; subDirty = true; }
-        } else {
-            // Turn
+        if (held & KEY_L) {
+            // Look mode while holding L
             if (held & KEY_LEFT)  { yaw -= turnSpeed; subDirty = true; }
             if (held & KEY_RIGHT) { yaw += turnSpeed; subDirty = true; }
+            if (held & KEY_UP)    { pitch += pitchSpeed; if (pitch > 50.0f) pitch = 50.0f; }
+            if (held & KEY_DOWN)  { pitch -= pitchSpeed; if (pitch < -50.0f) pitch = -50.0f; }
+        } else {
+            // Move mode (forward/back + strafe)
+            if (held & KEY_UP)    { px += dirX * moveSpeed; pz += dirZ * moveSpeed; subDirty = true; }
+            if (held & KEY_DOWN)  { px -= dirX * moveSpeed; pz -= dirZ * moveSpeed; subDirty = true; }
+            if (held & KEY_LEFT)  { px -= dirZ * moveSpeed; pz += dirX * moveSpeed; subDirty = true; }
+            if (held & KEY_RIGHT) { px += dirZ * moveSpeed; pz -= dirX * moveSpeed; subDirty = true; }
         }
-
-        if (held & KEY_UP)   { px += dirX * moveSpeed; pz += dirZ * moveSpeed; subDirty = true; }
-        if (held & KEY_DOWN) { px -= dirX * moveSpeed; pz -= dirZ * moveSpeed; subDirty = true; }
 
         // Clamp inside world
         if (px < 0.5f) px = 0.5f;
@@ -409,7 +413,6 @@ int main(void) {
             }
         }
 
-        // Render top 3D frame
         render3D();
         if (subDirty || (++frameCount % 15 == 0)) {
             renderSubUI();
