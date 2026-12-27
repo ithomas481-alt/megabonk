@@ -14,7 +14,7 @@ OBJCOPY   := $(PREFIX)objcopy
 NDSTOOL   := $(DEVKITPRO)/tools/bin/ndstool
 
 ARCH      := -march=armv5te -mtune=arm946e-s -mthumb -mthumb-interwork
-CFLAGS    := -g -Wall -O3 -ffast-math $(ARCH) -DARM9 \
+CFLAGS    := -g -Wall -O3 -ffast-math $(ARCH) -D__NDS__ -DARM9 \
              -I$(LIBNDS)/include -I$(CALICO)/include -I$(INCLUDES)
 LDFLAGS   := -specs=$(CALICO)/share/ds9.specs -g $(ARCH) \
              -L$(LIBNDS)/lib -L$(CALICO)/lib \
