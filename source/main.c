@@ -60,6 +60,8 @@ static int frameCount = 0;
 static float px = 8.5f, py = 3.2f, pz = 8.5f;
 static float yaw = 0.0f;    // left/right look angle (radians)
 static float pitch = 0.0f;  // up/down look offset (pixels)
+static float bobPhase = 0.0f;
+static float bobOffset = 0.0f;
 static int selectedBlock = BLK_GRASS;
 static int targetX = -1, targetY = -1, targetZ = -1;
 static int placeX = -1, placeY = -1, placeZ = -1;
@@ -75,11 +77,6 @@ static const u8 FONT_3X5[36][5] = {
     {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2}, // U-Y
     {7,1,2,4,7}                                                  // Z
 };
-
-static inline void putPixel(u16 *buf, int x, int y, u16 c) {
-    if ((unsigned)x < SCR_W && (unsigned)y < SCR_H)
-        buf[y * SCR_W + x] = c;
-}
 
 static void drawRect(u16 *buf, int x, int y, int w, int h, u16 c) {
     for (int j = 0; j < h; j++) {
@@ -118,6 +115,27 @@ static void drawText(u16 *buf, int x, int y, const char *s, u16 c, int scale) {
     }
 }
 
+static inline u8 getBlock(int x, int y, int z) {
+    if (x < 0 || x >= MAP_X || y < 0 || y >= MAP_Y || z < 0 || z >= MAP_Z)
+        return BLK_AIR;
+    return world[x][y][z];
+}
+
+static bool canMoveTo(float nx, float nz) {
+    const float margin = 0.22f;
+    int minX = (int)(nx - margin);
+    int maxX = (int)(nx + margin);
+    int minZ = (int)(nz - margin);
+    int maxZ = (int)(nz + margin);
+    int ey = (int)py;
+    if (nx < 0.5f || nx > MAP_X - 0.5f || nz < 0.5f || nz > MAP_Z - 0.5f)
+        return false;
+    return getBlock(minX, ey, minZ) == BLK_AIR &&
+           getBlock(maxX, ey, minZ) == BLK_AIR &&
+           getBlock(minX, ey, maxZ) == BLK_AIR &&
+           getBlock(maxX, ey, maxZ) == BLK_AIR;
+}
+
 static void generateWorld(void) {
     memset(world, BLK_AIR, sizeof(world));
     for (int x = 0; x < MAP_X; x++) {
@@ -147,18 +165,13 @@ static void generateWorld(void) {
         }
     }
     px = 8.5f; pz = 9.5f; py = 3.2f; yaw = 3.14159f; pitch = 0.0f;
+    bobPhase = 0.0f; bobOffset = 0.0f;
     subDirty = true;
 }
 
-static inline u8 getBlock(int x, int y, int z) {
-    if (x < 0 || x >= MAP_X || y < 0 || y >= MAP_Y || z < 0 || z >= MAP_Z)
-        return BLK_AIR;
-    return world[x][y][z];
-}
-
-// Fast DDA raycast with true 1x1 block aspect ratio and pitch support
+// Fast DDA raycast with true 1x1 blocks, fixed depth order, full-block highlight, bobble & cursor
 static void render3D(void) {
-    int horizon = (SCR_H / 2) + (int)pitch;
+    int horizon = (SCR_H / 2) + (int)pitch + (int)bobOffset;
     u16 skyTop = COL(8, 16, 29);
     u16 skyBot = COL(18, 25, 31);
     u16 groundCol = COL(8, 14, 7);
@@ -177,12 +190,11 @@ static void render3D(void) {
     // 0.666f plane matches the DS 4:3 screen aspect ratio for true 1x1 square blocks
     float planeX = dirZ * 0.666f;
     float planeZ = -dirX * 0.666f;
-
-    // Focal length matched to horizontal FOV so 1 unit wide == 1 unit tall
     float projScale = (float)SCR_H;
 
-    targetX = targetY = targetZ = -1;
-    placeX = placeY = placeZ = -1;
+    // Track next frame's target separately so the current highlight never splits in half
+    int nextTargetX = -1, nextTargetY = -1, nextTargetZ = -1;
+    int nextPlaceX = -1, nextPlaceY = -1, nextPlaceZ = -1;
 
     // 128 vertical columns (2px wide each)
     for (int col = 0; col < 128; col++) {
@@ -208,6 +220,7 @@ static void render3D(void) {
         int hit = 0, side = 0;
         int hitY = (int)py;
         int lastX = mapX, lastZ = mapZ;
+        int maxLowerY = SCR_H; // Clips farther lower blocks behind closer ones
 
         for (int step = 0; step < 22; step++) {
             lastX = mapX; lastZ = mapZ;
@@ -223,16 +236,16 @@ static void render3D(void) {
             if (mapX < 0 || mapX >= MAP_X || mapZ < 0 || mapZ >= MAP_Z) break;
 
             int checkY = (int)py;
-            // Lower step block (1x1 height directly beneath eye level)
+
+            // Lower step block (draw only closer unoccluded vertical span)
             if (getBlock(mapX, checkY - 1, mapZ) != BLK_AIR && getBlock(mapX, checkY, mapZ) == BLK_AIR) {
                 float perp = (side == 0) ? (sideDistX - deltaDistX) : (sideDistZ - deltaDistZ);
                 if (perp < 0.1f) perp = 0.1f;
                 int lineH = (int)(projScale / perp);
-                // Bottom block spans from 0 to +1 below camera eye level
                 int y1 = horizon + (int)((py - (float)checkY) * lineH);
                 int y2 = y1 + lineH;
                 if (y1 < 0) y1 = 0;
-                if (y2 >= SCR_H) y2 = SCR_H - 1;
+                if (y2 >= maxLowerY) y2 = maxLowerY - 1;
                 if (y1 <= y2) {
                     u8 b = getBlock(mapX, checkY - 1, mapZ);
                     u16 bc = (side == 0) ? BLOCKS[b].sideLight : BLOCKS[b].sideDark;
@@ -240,6 +253,7 @@ static void render3D(void) {
                         topBuf[y * SCR_W + col * 2] = bc;
                         topBuf[y * SCR_W + col * 2 + 1] = bc;
                     }
+                    maxLowerY = y1;
                 }
             }
 
@@ -255,8 +269,8 @@ static void render3D(void) {
             if (perp < 0.1f) perp = 0.1f;
 
             if (col == 64 && perp < 6.0f) {
-                targetX = mapX; targetY = hitY; targetZ = mapZ;
-                placeX = lastX; placeY = hitY; placeZ = lastZ;
+                nextTargetX = mapX; nextTargetY = hitY; nextTargetZ = mapZ;
+                nextPlaceX = lastX; nextPlaceY = hitY; nextPlaceZ = lastZ;
             }
 
             // True 1x1 block vertical span
@@ -267,7 +281,8 @@ static void render3D(void) {
             if (y2 >= SCR_H) y2 = SCR_H - 1;
 
             u16 bc = (side == 0) ? BLOCKS[hit].sideLight : BLOCKS[hit].sideDark;
-            if (mapX == targetX && hitY == targetY && mapZ == targetZ) {
+            bool isTarget = (mapX == targetX && hitY == targetY && mapZ == targetZ);
+            if (isTarget) {
                 bc = COL(31, 31, 20);
             }
             for (int y = y1; y <= y2; y++) {
@@ -278,9 +293,23 @@ static void render3D(void) {
         }
     }
 
-    // Draw crosshair
-    drawRect(topBuf, SCR_W / 2 - 4, SCR_H / 2, 9, 1, COL(31, 31, 31));
-    drawRect(topBuf, SCR_W / 2, SCR_H / 2 - 4, 1, 9, COL(31, 31, 31));
+    // Commit target after entire frame has been drawn
+    targetX = nextTargetX; targetY = nextTargetY; targetZ = nextTargetZ;
+    placeX = nextPlaceX; placeY = nextPlaceY; placeZ = nextPlaceZ;
+
+    // Outlined cursor / crosshair (turns gold center dot when targeting a block)
+    int cx = SCR_W / 2;
+    int cy = SCR_H / 2;
+    // Dark outline
+    drawRect(topBuf, cx - 6, cy - 1, 13, 3, COL(2, 2, 3));
+    drawRect(topBuf, cx - 1, cy - 6, 3, 13, COL(2, 2, 3));
+    // White arms
+    drawRect(topBuf, cx - 5, cy, 4, 1, COL(31, 31, 31));
+    drawRect(topBuf, cx + 2, cy, 4, 1, COL(31, 31, 31));
+    drawRect(topBuf, cx, cy - 5, 1, 4, COL(31, 31, 31));
+    drawRect(topBuf, cx, cy + 2, 1, 4, COL(31, 31, 31));
+    // Center dot
+    drawRect(topBuf, cx, cy, 1, 1, (targetX >= 0) ? COL(31, 30, 8) : COL(24, 24, 24));
 }
 
 static void renderSubUI(void) {
@@ -363,6 +392,7 @@ int main(void) {
         float pitchSpeed = 3.0f;
         float dirX = sinf(yaw);
         float dirZ = cosf(yaw);
+        bool moving = false;
 
         if (held & KEY_L) {
             // Look mode while holding L
@@ -371,18 +401,27 @@ int main(void) {
             if (held & KEY_UP)    { pitch += pitchSpeed; if (pitch > 50.0f) pitch = 50.0f; }
             if (held & KEY_DOWN)  { pitch -= pitchSpeed; if (pitch < -50.0f) pitch = -50.0f; }
         } else {
-            // Move mode (forward/back + strafe)
-            if (held & KEY_UP)    { px += dirX * moveSpeed; pz += dirZ * moveSpeed; subDirty = true; }
-            if (held & KEY_DOWN)  { px -= dirX * moveSpeed; pz -= dirZ * moveSpeed; subDirty = true; }
-            if (held & KEY_LEFT)  { px -= dirZ * moveSpeed; pz += dirX * moveSpeed; subDirty = true; }
-            if (held & KEY_RIGHT) { px += dirZ * moveSpeed; pz -= dirX * moveSpeed; subDirty = true; }
+            // Move mode (forward/back + strafe) with wall sliding collision
+            float dx = 0.0f, dz = 0.0f;
+            if (held & KEY_UP)    { dx += dirX * moveSpeed; dz += dirZ * moveSpeed; }
+            if (held & KEY_DOWN)  { dx -= dirX * moveSpeed; dz -= dirZ * moveSpeed; }
+            if (held & KEY_LEFT)  { dx -= dirZ * moveSpeed; dz += dirX * moveSpeed; }
+            if (held & KEY_RIGHT) { dx += dirZ * moveSpeed; dz -= dirX * moveSpeed; }
+
+            if (dx != 0.0f || dz != 0.0f) {
+                if (canMoveTo(px + dx, pz)) { px += dx; moving = true; subDirty = true; }
+                if (canMoveTo(px, pz + dz)) { pz += dz; moving = true; subDirty = true; }
+            }
         }
 
-        // Clamp inside world
-        if (px < 0.5f) px = 0.5f;
-        if (px > MAP_X - 0.5f) px = MAP_X - 0.5f;
-        if (pz < 0.5f) pz = 0.5f;
-        if (pz > MAP_Z - 0.5f) pz = MAP_Z - 0.5f;
+        // Smooth movement bobble
+        if (moving) {
+            bobPhase += 0.28f;
+            bobOffset = sinf(bobPhase) * 3.0f;
+        } else {
+            bobOffset *= 0.78f;
+            if (fabsf(bobOffset) < 0.08f) bobOffset = 0.0f;
+        }
 
         // Height adjust
         if (down & KEY_X) { if (py < MAP_Y - 1.2f) py += 1.0f; }
